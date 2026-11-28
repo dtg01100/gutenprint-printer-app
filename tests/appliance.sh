@@ -55,6 +55,64 @@ wait_for_http() {
   return 1
 }
 
+# The HTTP status a page answers. An optional source address binds the request
+# to that address, so a request can leave the host over a non-loopback address
+# while still reaching the listener on 127.0.0.1.
+http_status() {
+  local scheme="$1" target_port="$2" path="$3" source="${4:-}"
+  local args=(--insecure --silent --output /dev/null --write-out '%{http_code}')
+  if [[ -n "$source" ]]; then
+    args+=(--interface "$source")
+  fi
+  curl "${args[@]}" "${scheme}://127.0.0.1:${target_port}${path}" 2>/dev/null || true
+}
+
+# A non-loopback IPv4 address of this host, which is what another machine on
+# the network would appear as. Empty when the host has no route to pick one.
+host_source_address() {
+  python3 - <<'PY'
+import socket
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    # 192.0.2.1 is the TEST-NET-1 address: a UDP connect only picks a source
+    # address, it sends no packet.
+    sock.connect(("192.0.2.1", 53))
+    print(sock.getsockname()[0])
+except OSError:
+    pass
+finally:
+    sock.close()
+PY
+}
+
+# PAPPL answers the administrative and log pages only to clients on the host
+# itself. A request that arrives over any other address must be refused with
+# 403, so a PAPPL bump or a new server option cannot quietly open the admin
+# pages to the network.
+assert_admin_pages_are_loopback_only() {
+  local target_port="$1" source path status
+  source="$(host_source_address)"
+  if [[ -z "$source" || "$source" == 127.* ]]; then
+    printf 'SKIP: no non-loopback IPv4 address on this host, cannot check the admin pages from the network\n'
+    return 0
+  fi
+  # The pages are served on the host itself ...
+  status="$(http_status http "$target_port" /logs)"
+  if [[ "$status" != 200 ]]; then
+    printf 'FAIL: /logs answered %s on the host itself, expected 200\n' "$status" >&2
+    exit 1
+  fi
+  # ... and refused to every other machine.
+  for path in /logs /logfile.txt /config /addprinter; do
+    status="$(http_status http "$target_port" "$path" "$source")"
+    if [[ "$status" != 403 ]]; then
+      printf 'FAIL: %s answered %s for a request from %s, expected 403\n' "$path" "$status" "$source" >&2
+      exit 1
+    fi
+  done
+}
+
 podman run --rm --entrypoint /usr/bin/bash "$image" -c '
   set -euo pipefail
   test "$(id -u):$(id -g)" = 65532:65532
@@ -99,7 +157,9 @@ podman run -d \
   -v "$state_dir:/var/lib/gutenprint-printer-app:Z" "$image" >/dev/null
 wait_for_http "$port"
 grep -q '<title>Gutenprint Printer Application</title>' <<< "$(curl --fail --silent --show-error --insecure "https://127.0.0.1:${port}/")"
-grep -q 'NOTICE: web administration is reachable' <<< "$(podman logs "$name" 2>&1)"
+grep -q 'NOTICE: web administration pages answer only clients on this host' <<< "$(podman logs "$name" 2>&1)"
+# The admin and log pages answer the host itself and nothing else.
+assert_admin_pages_are_loopback_only "$port"
 podman unshare test -s "$state_dir/cups/snmp.conf"
 podman unshare test -s "$state_dir/usb/net.sf.gimp-print.usb-quirks"
 podman unshare test -s "$state_dir/usb/org.cups.usb-quirks"
@@ -156,12 +216,6 @@ set -e
 [[ "$invalid_status" -eq 64 ]]
 grep -q 'PORT must be numeric' <<< "$(podman logs "$invalid_name" 2>&1)"
 
-http_status() {
-  local scheme="$1" target_port="$2" path="$3"
-  curl --insecure --silent --output /dev/null --write-out '%{http_code}' \
-    "${scheme}://127.0.0.1:${target_port}${path}" 2>/dev/null || printf '000'
-}
-
 # A rejected setting must exit before any service starts, with the named
 # status and a diagnostic that explains the refusal.
 expect_rejected_setting() {
@@ -216,8 +270,8 @@ if [[ "$ready" -ne 1 ]]; then
   printf 'FAIL: listener did not answer (with 404) after starting with no-web-interface\n' >&2
   exit 1
 fi
-if grep -q 'NOTICE: web administration is reachable' <<< "$(podman logs "$no_web_name" 2>&1)"; then
-  printf 'FAIL: entrypoint warned about reachable web administration although it was disabled\n' >&2
+if grep -q 'NOTICE: web administration pages answer only clients on this host' <<< "$(podman logs "$no_web_name" 2>&1)"; then
+  printf 'FAIL: entrypoint warned about the web administration pages although they were disabled\n' >&2
   exit 1
 fi
 no_web_drivers="$(podman exec "$no_web_name" gutenprint-printer-app -u "$no_web_system_uri" drivers)"
