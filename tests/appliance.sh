@@ -118,10 +118,12 @@ assert_admin_pages_are_loopback_only() {
     fi
   done
   # A network client that claims the loopback address in "Host:" is refused
-  # before authorization; it must never be served a page.
+  # before authorization; it must never be served a page. PAPPL's rebinding
+  # guard answers exactly 400, so pin it: a connection that never succeeds
+  # (curl's 000) must not count as the refusal this check is proving.
   status="$(http_status http "$target_port" /logs "$source")"
-  if [[ "$status" == 200 ]]; then
-    printf 'FAIL: /logs answered 200 for a request from %s that claims Host 127.0.0.1\n' "$source" >&2
+  if [[ "$status" != 400 ]]; then
+    printf 'FAIL: /logs answered %s for a request from %s that claims Host 127.0.0.1, expected 400\n' "$status" "$source" >&2
     exit 1
   fi
 }
