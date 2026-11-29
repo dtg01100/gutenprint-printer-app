@@ -493,7 +493,9 @@ the network: any client that can reach the printer can print on it and sees it
 advertised. The administrative pages are not. PAPPL answers a request for an
 administrative or log page only when it arrives from the machine the appliance
 runs on, over the loopback address; the same request from any other machine
-answers `403 Forbidden`, with or without a credential. The status page at `/`
+answers `403 Forbidden`, with or without a credential. A request that arrives
+from the network but names the loopback address in its `Host:` header is
+refused even earlier, with `400 Bad Request`. The status page at `/`
 stays readable from the network, without the administrative controls. The
 entrypoint prints a `NOTICE` about this at startup.
 
