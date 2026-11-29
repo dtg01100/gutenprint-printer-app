@@ -56,15 +56,15 @@ wait_for_http() {
 }
 
 # The HTTP status a page answers. An optional source address binds the request
-# to that address, so a request can leave the host over a non-loopback address
-# while still reaching the listener on 127.0.0.1.
+# to that address, and an optional host names the address the request is sent
+# to, so a request can look like one arriving from another machine.
 http_status() {
-  local scheme="$1" target_port="$2" path="$3" source="${4:-}"
+  local scheme="$1" target_port="$2" path="$3" source="${4:-}" host="${5:-127.0.0.1}"
   local args=(--insecure --silent --output /dev/null --write-out '%{http_code}')
   if [[ -n "$source" ]]; then
     args+=(--interface "$source")
   fi
-  curl "${args[@]}" "${scheme}://127.0.0.1:${target_port}${path}" 2>/dev/null || true
+  curl "${args[@]}" "${scheme}://${host}:${target_port}${path}" 2>/dev/null || true
 }
 
 # A non-loopback IPv4 address of this host, which is what another machine on
@@ -103,14 +103,27 @@ assert_admin_pages_are_loopback_only() {
     printf 'FAIL: /logs answered %s on the host itself, expected 200\n' "$status" >&2
     exit 1
   fi
-  # ... and refused to every other machine.
+  # ... and refused to every other machine. The request goes to this host's
+  # network address, not to 127.0.0.1, because that is the address a client on
+  # the network reaches and names in its "Host:" header. A request that arrives
+  # from another address but claims 127.0.0.1 in "Host:" never reaches the
+  # authorization check: PAPPL's rebinding guard answers 400 (pappl/client.c,
+  # "Bad Host: header"), which is why a loopback-shaped request is checked
+  # separately below.
   for path in /logs /logfile.txt /config /addprinter; do
-    status="$(http_status http "$target_port" "$path" "$source")"
+    status="$(http_status http "$target_port" "$path" "$source" "$source")"
     if [[ "$status" != 403 ]]; then
       printf 'FAIL: %s answered %s for a request from %s, expected 403\n' "$path" "$status" "$source" >&2
       exit 1
     fi
   done
+  # A network client that claims the loopback address in "Host:" is refused
+  # before authorization; it must never be served a page.
+  status="$(http_status http "$target_port" /logs "$source")"
+  if [[ "$status" == 200 ]]; then
+    printf 'FAIL: /logs answered 200 for a request from %s that claims Host 127.0.0.1\n' "$source" >&2
+    exit 1
+  fi
 }
 
 podman run --rm --entrypoint /usr/bin/bash "$image" -c '

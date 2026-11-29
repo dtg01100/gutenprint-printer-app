@@ -91,7 +91,11 @@ covered nowhere else.
 served to the host itself and to nothing else. It asks the running appliance
 for `/logs` over the loopback address, which must answer `200`, and then asks
 for `/logs`, `/logfile.txt`, `/config` and `/addprinter` from a non-loopback
-address of the same host, which must answer `403`. The non-loopback address is
-the one the host would use for outbound traffic; a host without one prints a
-`SKIP` line and the check is skipped. A PAPPL bump or a server option that
-opened the admin pages to the network would fail the check.
+address of the same host, which must answer `403`. Those requests are sent to
+that network address, the way a client on the network reaches the appliance;
+PAPPL answers `400` instead when a request claims `127.0.0.1` in `Host:` but
+arrives from another address, so a request with that shape is checked
+separately and must never be served. The non-loopback address is the one the
+host would use for outbound traffic; a host without one prints a `SKIP` line
+and the check is skipped. A PAPPL bump or a server option that opened the admin
+pages to the network would fail the check.
